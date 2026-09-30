@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>REopt surrogate</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#667;--acc:#0b6bcb;--ok:#1a7f37;--bad:#c0392b;--line:#dde1e7}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--fg)}
+header{background:#12233d;color:#fff;padding:10px 20px;display:flex;gap:24px;align-items:center}
+header h1{font-size:17px;margin:0}nav button{background:none;border:0;color:#cfd8e6;padding:8px 12px;cursor:pointer;font-size:14px;border-bottom:2px solid transparent}
+nav button.on{color:#fff;border-color:#4da3ff}#stat{margin-left:auto;font-size:12px;color:#cfd8e6}
+main{max-width:1200px;margin:16px auto;padding:0 16px}.tab{display:none}.tab.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
+.card h2{font-size:15px;margin:0 0 10px}.row{display:flex;gap:14px;flex-wrap:wrap}.row>*{flex:1 1 300px}
+label{display:block;font-size:12px;color:var(--mut);margin-bottom:8px}input,select{width:100%;padding:5px 7px;border:1px solid var(--line);border-radius:5px;font:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px 10px}
+button.p{background:var(--acc);color:#fff;border:0;border-radius:5px;padding:7px 14px;cursor:pointer;font:inherit}button.p:disabled{opacity:.5}
+button.s{background:#fff;border:1px solid var(--line);border-radius:5px;padding:4px 9px;cursor:pointer}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:right;padding:4px 8px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}
+.good{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut)}pre{background:#0f1720;color:#c8d3e0;padding:8px;border-radius:6px;max-height:220px;overflow:auto;font-size:12px;margin:8px 0 0}
+.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#e8eef7}.badge.done{background:#dcf3e2}.badge.failed{background:#fadbd8}.badge.running{background:#fff3cd}
+canvas{width:100%;border:1px solid var(--line);border-radius:6px;background:#fff}.plots{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px}
+</style></head><body>
+<header><h1>REopt surrogate</h1>
+<nav id="nav"><button data-t="predict" class="on">Predict &amp; compare</button><button data-t="train">Train &amp; data</button><button data-t="models">Models</button><button data-t="history">Comparisons</button></nav>
+<div id="stat"></div></header>
+<main>
+<section class="tab on" id="predict">
+ <div class="card"><h2>Scenario (commercial building)</h2><div class="grid" id="form"></div>
+  <p><button class="p" id="btnPred">Predict (surrogate)</button>
+  <button class="p" id="btnCmp">Predict + run REopt &amp; compare</button></p></div>
+ <div class="card"><h2>Results</h2><div id="res" class="mut">Run a prediction.</div><pre id="cmpLog" style="display:none"></pre></div>
+</section>
+<section class="tab" id="train">
+ <div class="row">
+  <div class="card"><h2>Generate REopt data</h2>
+   <label>Number of runs<input id="gN" type="number" value="16"></label><label>Sobol seed<input id="gSeed" type="number" value="0"></label>
+   <label>Parallel workers<input id="gW" type="number" value="2"></label>
+   <div class="mut" id="seedInfo" style="margin:6px 0"></div>
+   <button class="p" onclick="post('/api/generate',{n:+gN.value,seed:+gSeed.value,workers:+gW.value})">Generate</button></div>
+  <div class="card"><h2>Train model</h2>
+   <label>Model<select id="tKind"><option value="gbm">XGBoost ensemble</option><option value="nn">PyTorch NN ensemble</option></select></label>
+   <label>Gate max normalized error<input id="tErr" type="number" step="0.01" value="0.10"></label>
+   <button class="p" onclick="post('/api/train',{kind:tKind.value,max_error:+tErr.value})">Train</button></div>
+  <div class="card"><h2>Active-learning loop</h2>
+   <label>Rounds<input id="lR" type="number" value="2"></label><label>Runs per round<input id="lB" type="number" value="8"></label>
+   <label>Fidelity-gate runs per round (0=off)<input id="lG" type="number" value="0"></label>
+   <button class="p" onclick="post('/api/loop',{rounds:+lR.value,batch_size:+lB.value,gate_n:+lG.value,max_error:0.25})">Run loop</button></div>
+ </div>
+ <div class="card"><h2>Jobs</h2><div id="jobs" class="mut">None yet.</div></div>
+ <div class="card"><h2>Recent runs</h2><div id="runs"></div></div>
+</section>
+<section class="tab" id="models">
+ <div class="card"><h2>Versions</h2><div id="versions"></div></div>
+ <div class="card"><h2>Parity: surrogate vs REopt (split <select id="split" style="width:auto"><option>test</option><option>val</option><option>train</option></select>, <span id="pver"></span>)</h2>
+  <div id="pmet"></div><div class="plots" id="plots"></div></div>
+</section>
+<section class="tab" id="history">
+ <div class="card"><h2>Saved surrogate-vs-REopt comparisons (current model)</h2><div id="cmps" class="mut">Loading…</div></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);let CFG;
+const fmt=(v,d=2)=>v==null?'–':Math.abs(v)>=1000?Math.round(v).toLocaleString():(+v).toFixed(d);
+const api=async(u,o)=>{const r=await fetch(u,o);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.detail||r.statusText);return j};
+const postj=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#nav button,.tab').forEach(e=>e.classList.remove('on'));b.classList.add('on');$(b.dataset.t).classList.add('on');refresh(b.dataset.t)});
+async function post(u,b){try{await postj(u,b);pollJobs();setTimeout(seeds,60000)}catch(e){alert(e.message)}}
+async function init(){CFG=await api('/api/config');const f=$('form');
+ const sel=(n,opts,v)=>`<label>${n}<select id="f_${n}">${opts.map(o=>`<option ${o==v?'selected':''}>${o}</option>`).join('')}</select></label>`;
+ const dv=Object.assign({annual_kwh:2500000},CFG.defaults);
+ f.innerHTML=sel('building_type',CFG.building_types,'Hospital')+sel('city',CFG.cities,'Phoenix')+
+  CFG.numeric.map(p=>`<label>${p.name} <span class="mut">[${p.low}–${p.high}]</span><input id="f_${p.name}" type="number" step="any" value="${dv[p.name]}"></label>`).join('');
+ refresh('predict');pollJobs();setInterval(()=>{status();pollJobs()},3000)}
+const inputs=()=>{const o={building_type:$('f_building_type').value,city:$('f_city').value};CFG.numeric.forEach(p=>o[p.name]=+$('f_'+p.name).value);return o};
+$('btnPred').onclick=async()=>{try{const r=await postj('/api/predict',{inputs:inputs()});$('res').innerHTML=table(r)}catch(e){$('res').innerHTML=`<span class=bad>${e.message}</span>`}};
+$('btnCmp').onclick=async()=>{try{$('btnCmp').disabled=true;const r=await postj('/api/compare',{inputs:inputs()});$('res').innerHTML=table(r.prediction)+'<p class=mut>Waiting for REopt…</p>';
+ $('cmpLog').style.display='block';watch(r.job,j=>{$('cmpLog').textContent=j.log.join('\n');
+  if(j.status=='done'){$('btnCmp').disabled=false;const x=j.result;if(x.rows)$('res').innerHTML=cmpTable(x)+`<p class=mut>REopt solve time ${fmt(x.solve_s,1)} s · model ${x.prediction.model_version} · uncertainty ${fmt(x.prediction.uncertainty_score,3)} (τ ${fmt(x.prediction.tau,3)})</p>`;else $('res').innerHTML=`<span class=bad>REopt status: ${x.status}</span> ${x.error||''}`;return true}
+  if(j.status=='failed'){$('btnCmp').disabled=false;$('res').innerHTML=`<span class=bad>${j.error}</span>`;return true}})}catch(e){$('btnCmp').disabled=false;$('res').innerHTML=`<span class=bad>${e.message}</span>`}};
+function table(p){const o=p.outputs;let h='<table><tr><th>Output</th><th>Surrogate</th><th>10–90% interval</th></tr>';for(const k of CFG.outputs){const i=p.interval&&p.interval[k];h+=`<tr><td>${k}</td><td>${fmt(o[k])}</td><td>${i?fmt(i[0])+' … '+fmt(i[1]):'–'}</td></tr>`}
+ h+='</table>';if(p.reasons&&p.reasons.length)h+=`<p class=bad>Low confidence: ${p.reasons.join('; ')}</p>`;return h}
+function cmpTable(x){let h='<table><tr><th>Output</th><th>REopt</th><th>Surrogate</th><th>Error</th><th>% error</th><th>REopt in 10–90%?</th></tr>';
+ for(const r of x.rows){const c=r.pct_err==null?'':Math.abs(r.pct_err)<10?'good':Math.abs(r.pct_err)>30?'bad':'';
+  h+=`<tr><td>${r.output}</td><td>${fmt(r.reopt)}</td><td>${fmt(r.surrogate)}</td><td>${fmt(r.abs_err)}</td><td class="${c}">${r.pct_err==null?'–':fmt(r.pct_err,1)+'%'}</td><td>${r.in_interval==null?'–':r.in_interval?'✓':'✗'}</td></tr>`}return h+'</table>'}
+function watch(id,cb){const t=setInterval(async()=>{try{const j=await api('/api/jobs/'+id);if(cb(j))clearInterval(t)}catch(e){clearInterval(t)}},2000)}
+async function status(){const s=await api('/api/status');$('stat').textContent=`runs: ${Object.entries(s.runs).map(([k,v])=>k+' '+v).join(', ')||'none'} · model: ${s.latest||'none'}`;return s}
+async function pollJobs(){const js=await api('/api/jobs');if(!js.length)return;
+ $('jobs').innerHTML='<table><tr><th>Job</th><th>Status</th><th>Latest log</th></tr>'+js.slice(0,8).map(j=>`<tr><td>${j.name} <span class=mut>${j.id}</span></td><td><span class="badge ${j.status}">${j.status}</span></td><td style="text-align:left">${j.error||j.log.slice(-1)[0]||''}</td></tr>`).join('')+'</table>'}
+async function seeds(){const s=await api('/api/seeds');const used=new Set(s.map(x=>x.seed));
+ let next=0;while(used.has(next))next++;
+ $('seedInfo').innerHTML='Seeds used: '+(s.length?s.map(x=>`<b>${x.seed}</b> (${x.runs} runs)`).join(', '):'none')+` · next unused: <a href="#" onclick="gSeed.value=${next};return false">${next}</a>`;
+ if(used.has(+gSeed.value))gSeed.value=next}
+async function refresh(t){await status();if(t=='train'){runs();seeds()}if(t=='models')models();if(t=='history')cmps()}
+async function runs(){const r=await api('/api/runs?status=all&limit=15');$('runs').innerHTML='<table><tr><th>Status</th><th>Source</th><th>Building</th><th>City</th><th>kWh</th><th>PV kW</th><th>Batt kW</th><th>Batt kWh</th><th>LCC</th><th>Solve s</th></tr>'+r.map(x=>`<tr><td>${x.status}</td><td>${x.source}</td><td>${x.building_type}</td><td>${x.city}</td><td>${fmt(x.annual_kwh,0)}</td><td>${fmt(x.pv_kw)}</td><td>${fmt(x.storage_kw)}</td><td>${fmt(x.storage_kwh)}</td><td>${fmt(x.lcc)}</td><td>${fmt(x.solve_s,1)}</td></tr>`).join('')+'</table>'}
+async function models(){const s=await status();$('versions').innerHTML=s.versions.length?'<table><tr><th>Version</th><th>Kind</th><th>Train n</th><th>Test n</th><th>sMAPE %</th><th>τ</th><th></th></tr>'+s.versions.map(v=>`<tr><td>${v.version}${v.promoted?' <span class="badge done">serving</span>':''}</td><td>${v.kind}</td><td>${v.n_train}</td><td>${v.n_test}</td><td>${fmt(v.smape_pct,1)}</td><td>${fmt(v.tau,3)}</td><td>${v.promoted?'':`<button class=s onclick="promote('${v.version}')">Serve</button>`}</td></tr>`).join('')+'</table>':'No models yet — generate data, then train.';
+ if(!s.latest)return;let p;try{p=await api('/api/parity?split='+$('split').value)}catch(e){return}
+ $('pver').textContent=p.version+' · n='+p.n;const m=await api('/api/model/'+p.version);const mm=m[$('split').value+'_metrics'];
+ $('pmet').innerHTML=mm?'<table><tr><th>Output</th><th>MAE</th><th>MAPE %</th><th>sMAPE %</th><th>R²</th></tr>'+Object.entries(mm).map(([k,v])=>`<tr><td>${k}</td><td>${fmt(v.mae)}</td><td>${fmt(v.mape_pct,1)}</td><td>${fmt(v.smape_pct,1)}</td><td>${fmt(v.r2)}</td></tr>`).join('')+'</table>':'';
+ $('plots').innerHTML='';for(const [o,d] of Object.entries(p.points||{})){const c=document.createElement('canvas');c.width=520;c.height=340;$('plots').appendChild(c);scatter(c,o,d.true,d.pred)}}
+async function promote(v){await postj('/api/promote/'+v);models()}
+$('split').onchange=models;
+function scatter(c,title,xs,ys){const g=c.getContext('2d'),W=c.width,H=c.height,m=46;const all=xs.concat(ys),lo=Math.min(...all),hi=Math.max(...all),pad=(hi-lo)*.05||1;const a=lo-pad,b=hi+pad;
+ const X=v=>m+(v-a)/(b-a)*(W-m-12),Y=v=>H-m-(v-a)/(b-a)*(H-m-24);g.font='12px sans-serif';g.fillStyle='#000';g.fillText(title,m,14);
+ g.strokeStyle='#ccc';g.strokeRect(m,24,W-m-12,H-m-24);g.setLineDash([4,3]);g.strokeStyle='#888';g.beginPath();g.moveTo(X(a),Y(a));g.lineTo(X(b),Y(b));g.stroke();g.setLineDash([]);
+ g.fillStyle='#0b6bcb99';xs.forEach((x,i)=>{g.beginPath();g.arc(X(x),Y(ys[i]),4,0,7);g.fill()});g.fillStyle='#333';g.fillText('REopt',W/2,H-8);g.save();g.translate(12,H/2);g.rotate(-Math.PI/2);g.fillText('surrogate',0,0);g.restore();
+ g.fillText(fmt(a,0),m-4,H-m+14);g.fillText(fmt(b,0),W-50,H-m+14)}
+async function cmps(){const r=await api('/api/comparisons');$('cmps').innerHTML=r.length?'<table><tr><th>Scenario</th>'+CFG.outputs.map(o=>`<th>${o}<br><span class=mut>REopt / surr.</span></th>`).join('')+'</tr>'+r.map(x=>`<tr><td>${x.building_type}, ${x.city}, ${fmt(x.annual_kwh,0)} kWh</td>`+CFG.outputs.map(o=>`<td>${fmt(x.reopt[o])} / ${fmt(x.surrogate[o])}</td>`).join('')+'</tr>').join('')+'</table>':'No comparisons yet. Use “Predict + run REopt & compare”.'}
+init();
+</script></body></html>

@@ -10,6 +10,10 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
+from .env import load_env
+
+load_env()  # before Julia starts, so workers get the API key
+
 WORKER_JL = Path(__file__).parent / "julia" / "worker.jl"
 
 SETUP_HELP = """\
@@ -47,6 +51,8 @@ def check_env(start_worker: bool = True) -> dict[str, Any]:
     proj = julia_project()
     info: dict[str, Any] = {"julia": None, "julia_version": None, "project": str(proj),
                             "project_exists": (proj / "Project.toml").exists(),
+                            "nlr_api_key": bool(os.environ.get("NLR_DEVELOPER_API_KEY")
+                                               or os.environ.get("NREL_DEVELOPER_API_KEY")),
                             "reopt_version": None, "reopt_rev": None, "reopt_master": None, "ok": False}
     exe = julia_exe()
     if not exe:

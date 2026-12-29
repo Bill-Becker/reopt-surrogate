@@ -35,8 +35,9 @@ def _scenarios(paths) -> list[dict]:
 
 
 def cmd_import_api(a):
+    import os
     from .api_source import LOCAL_DSN, import_api
-    print(import_api(_store(a), a.dsn or LOCAL_DSN, a.since, a.csv))
+    print(import_api(_store(a), a.dsn or os.environ.get("REOPT_SURROGATE_DB") or LOCAL_DSN, a.since, a.csv))
 
 
 def cmd_run_jl(a):
@@ -105,7 +106,7 @@ def register(sub) -> None:
     p.add_argument("--registry", default=MODELS)
     s = p.add_subparsers(dest="data_cmd", required=True)
     c = s.add_parser("import-api", help="add new runs from a PostgreSQL copy of the API database")
-    c.add_argument("--dsn", help="PostgreSQL connection; default is the local reopt_analysis copy")
+    c.add_argument("--dsn", help="PostgreSQL connection; default is REOPT_SURROGATE_DB, then the local copy")
     c.add_argument("--since", help="YYYY-MM-DD; default continues from the newest API run stored")
     c.add_argument("--csv", help="read a CSV made with api_export.sql instead"); c.set_defaults(f=cmd_import_api)
     c = s.add_parser("run-jl", help="solve inputs.json files with REopt.jl and add them")

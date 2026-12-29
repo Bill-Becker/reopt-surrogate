@@ -138,3 +138,22 @@ def test_worker_returns_defaults():
         assert r["batt_cost_per_kwh"] > 0 and r["pv_cost_per_kw"] > 0 and r["load_kwh"] == pytest.approx(1e6)
     finally:
         w.close()
+
+
+@pytest.mark.julia
+def test_worker_reports_errors_and_keeps_going(monkeypatch):
+    from reopt_surrogate.unified.jl_source import FullWorker
+    monkeypatch.setenv("NLR_DEVELOPER_API_KEY", "not-a-real-key")
+    w = FullWorker()
+    try:
+        site = {"latitude": 39.7, "longitude": -105.2}
+        tariff = {"blended_annual_energy_rate": .12}
+        load = {"doe_reference_name": "MediumOffice", "annual_kwh": 1e6, "city": "Boulder"}
+        for bad in ({"Site": site, "ElectricTariff": tariff},  # no load
+                    {"Site": site, "ElectricLoad": load, "ElectricTariff": tariff, "PV": {}}):  # rejected API key
+            r = w.full(bad, optimize=False)
+            assert r["status"] == "error" and r["error"] and "not-a-real-key" not in r["error"]
+        ok = {"Site": site, "ElectricLoad": load, "ElectricTariff": tariff, "ElectricStorage": {}}
+        assert w.full(ok, optimize=False)["status"] == "ok"
+    finally:
+        w.close()

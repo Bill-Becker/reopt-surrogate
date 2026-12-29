@@ -238,6 +238,15 @@ function full(req::Dict)
     return out
 end
 
+# A failed PVWatts or URDB request can quote its web address, which includes the API key.
+function hide_key(msg::String)
+    for k in ("NLR_DEVELOPER_API_KEY", "NREL_DEVELOPER_API_KEY", "URDB_API_KEY")
+        v = get(ENV, k, "")
+        isempty(v) || (msg = replace(msg, v => "<API key>"))
+    end
+    return msg
+end
+
 function main()
     ver, rev = reopt_info()
     println(OUT, JSON.json(Dict("status" => "ready", "reopt_version" => ver, "reopt_rev" => rev)))
@@ -259,6 +268,8 @@ function main()
             Dict("status" => "error", "outputs" => Dict(), "solve_s" => 0.0,
                  "error" => first(sprint(showerror, e), 2000))
         end
+        resp = Dict{String,Any}(resp)
+        haskey(resp, "error") && (resp["error"] = hide_key(string(resp["error"])))
         resp["id"] = get(req, "id", nothing)
         println(OUT, JSON.json(resp))
         flush(OUT)

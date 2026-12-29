@@ -37,6 +37,13 @@ instructions if something is missing. Env vars: `JULIA` (executable), `REOPT_SUR
 (Julia project dir), `REOPT_SURROGATE_MODELS` (registry dir for `predict()`).
 Extras: `nn` (PyTorch), `api` (FastAPI), `juliacall` (in-process backend instead of subprocess workers), `dev`.
 
+### API key and settings (`.env`)
+```powershell
+Copy-Item .env.example .env      # then fill in NLR_DEVELOPER_API_KEY
+```
+`.env` is loaded automatically and ignored by Git. Variables already set in your shell take priority over it.
+`check-env` shows whether a key was found, never the key itself.
+
 ### PV resource note
 PVWatts needs network + an NLR developer API key. If `NLR_DEVELOPER_API_KEY` (or `NREL_DEVELOPER_API_KEY`) is set,
 REopt uses PVWatts. Otherwise `worker.jl` supplies an **offline synthetic hourly PV production profile**

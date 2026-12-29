@@ -19,6 +19,8 @@ def cmd_check_env(a):
     from .runner import SETUP_HELP, check_env
     info = check_env(start_worker=not a.quick)
     print(json.dumps(info, indent=2))
+    if not info["nlr_api_key"]:
+        print("NOTE: no NLR_DEVELOPER_API_KEY, so PV uses a synthetic solar profile. Add the key to .env (see .env.example).")
     if not info["ok"] and not a.quick:
         print("\n" + SETUP_HELP)
     elif info.get("reopt_master") is False:
@@ -110,6 +112,8 @@ def cmd_status(a):
 
 
 def main(argv=None):
+    from .env import load_env
+    load_env()
     p = argparse.ArgumentParser(prog="reopt-surrogate", description=__doc__)
     p.add_argument("--data", default=DATA, help="SQLite run store")
     p.add_argument("--models", default=MODELS, help="model registry dir")

@@ -4,9 +4,9 @@ __pycache__/
 .pytest_cache/
 julia/Manifest.toml
 julia/setup.log
-data/
-models/
-reports/
+/data/
+/models/
+/reports/
 demo_out/
 demo_run.log
 *.sqlite*

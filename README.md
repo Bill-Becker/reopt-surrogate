@@ -45,6 +45,44 @@ surrogate of REopt *with that PV resource*; set the key to train on PVWatts. Tar
 (blended energy rate, demand rate, 2-period TOU ratio, export rate) so no URDB key is needed.
 PV/storage sizes are capped relative to load in `worker.jl` (PV <= annual_kWh/1000 kW, a roof-area-style limit; storage <= 5x mean load kW / 20x mean load kWh). The caps are part of the scenario definition, so cap-bound results are valid training data.
 
+## Two data sources: API database + REopt.jl
+
+`reopt-surrogate data ...` trains one model on runs from the REopt API database **and** from REopt.jl. It covers
+grid-connected PV and battery scenarios with real load shapes, tariffs, size limits and outages. The commands above
+(10 building types x 16 cities) are unchanged and use their own data and models.
+
+**Defaults.** An `inputs.json` lists only what differs from the defaults, while the API stores every value. To make them
+match, both are converted to one record of the values REopt *actually used* (`unified/schema.py`). For REopt.jl runs the
+Julia worker reads those values back after REopt applies its defaults, as the API does. When REopt's defaults change, new
+records simply contain the new values.
+
+```powershell
+uv pip install -e ".[db]"
+reopt-surrogate data import-api          # new API runs from the local reopt_analysis database (first time: all)
+reopt-surrogate data run-jl my_runs/     # solve inputs.json files with REopt.jl and add them
+reopt-surrogate data coverage            # where is there little data?
+reopt-surrogate data fill -n 50          # solve REopt.jl runs in those places
+reopt-surrogate data train               # train, compare, switch only if better
+reopt-surrogate data estimate inputs.json
+reopt-surrogate data status
+```
+
+**Monthly update.** In `reopt-analysis-db`: `docker compose run --rm loader load 1`. Then here: `data import-api`,
+`data train`. Every command can be repeated safely; runs already stored are replaced or skipped.
+
+**When REopt's defaults change.** Update REopt in `julia/`, run `data fill -n 100`, then `data train --jl-weight 3`, so the
+model sees the new defaults before many API runs use them.
+
+**How a new model is judged.** About 15% of sites are always held out, so repeat runs of a project can't be in both
+training and test data. The old and new models are scored on the same held-out runs. The new one is used only if it is at
+least as good on the newest 45 days of API runs and not worse overall. `--force` overrides this.
+
+**PV production.** Without an NLR API key the worker uses a synthetic solar profile (see above). Set the key before
+`fill` or `run-jl` so REopt.jl runs match the API's PVWatts data.
+
+**Limits.** Runs with CHP, thermal technologies, existing PV or off-grid systems are stored but not used. `estimate` needs
+Julia: REopt reads the scenario and works out today's bill, but the sizing optimization is skipped.
+
 ## Input space (`space.py`)
 `building_type` (10 CRB types) × `city` (16 CRB cities → lat/lon), `annual_kwh` (log 2e5–5e6), `energy_rate`,
 `demand_rate`, `tou_ratio`, `export_rate_frac`, `discount_rate`, `elec_escalation`, `tax_rate`, `itc_pv`,

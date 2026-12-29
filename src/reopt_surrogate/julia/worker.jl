@@ -148,6 +148,96 @@ function solve(req::Dict)
                 "error" => string(get(res, "Messages", "")))
 end
 
+# --- Full scenarios (a normal REopt inputs.json) ---------------------------------------------------------------
+# {"cmd": "full", "scenario": {...}, "optimize": true|false}. Returns the values REopt used after applying its own
+# defaults, read back from the built structs (as the REopt API does), plus sizes when optimize is true.
+# optimize=false solves only the business-as-usual bill, which is quick.
+
+plain(x) = x isa AbstractDict ? Dict{String,Any}(string(k) => plain(v) for (k, v) in x) :
+           x isa AbstractVector ? [plain(v) for v in x] : x
+avg(v) = v isa AbstractVector ? (isempty(v) ? nothing : sum(v) / length(v)) : v
+field(x, k) = hasproperty(x, k) ? getproperty(x, k) : nothing
+fields(x, ks) = Dict{String,Any}(string(k) => avg(field(x, k)) for k in ks)
+
+const PV_FIELDS = (:min_kw, :max_kw, :existing_kw, :installed_cost_per_kw, :om_cost_per_kw, :federal_itc_fraction,
+    :macrs_option_years, :macrs_bonus_fraction, :state_ibi_fraction, :utility_ibi_fraction,
+    :production_incentive_per_kwh, :can_net_meter, :location, :acres_per_kw, :kw_per_square_foot)
+const BATT_FIELDS = (:min_kw, :max_kw, :min_kwh, :max_kwh, :installed_cost_per_kw, :installed_cost_per_kwh,
+    :installed_cost_constant, :replace_cost_per_kwh, :om_cost_fraction_of_installed_cost, :total_itc_fraction,
+    :macrs_option_years, :can_grid_charge)
+const FIN_FIELDS = (:analysis_years, :elec_cost_escalation_rate_fraction, :offtaker_discount_rate_fraction,
+    :owner_discount_rate_fraction, :offtaker_tax_rate_fraction, :owner_tax_rate_fraction, :third_party_ownership,
+    :value_of_lost_load_per_kwh)
+const OTHER_TECHS = ("CHP", "GHP", "Boiler", "SteamTurbine", "ElectricHeater", "ASHPSpaceHeater", "ASHPWaterHeater",
+    "CST", "AbsorptionChiller", "HotThermalStorage", "ColdThermalStorage", "HighTempThermalStorage")
+
+function resolved_inputs(d::Dict, p)
+    s, u = p.s, p.s.electric_utility
+    batt = get(s.storage.attr, "ElectricStorage", nothing)
+    outage = u.outage_end_time_step > 0 ? u.outage_end_time_step - u.outage_start_time_step + 1 : 0
+    outage = max(outage, isempty(u.outage_durations) ? 0 : maximum(u.outage_durations))
+    pvs = [merge(fields(pv, PV_FIELDS), Dict("cf" => avg(collect(p.production_factor[pv.name, :])))) for pv in s.pvs]
+    return Dict{String,Any}(
+        "latitude" => s.site.latitude, "longitude" => s.site.longitude,
+        "land_acres" => s.site.land_acres, "roof_squarefeet" => s.site.roof_squarefeet,
+        "re_min_frac" => s.site.renewable_electricity_min_fraction,
+        "co2_min_frac" => s.site.CO2_emissions_reduction_min_fraction,
+        "off_grid" => s.settings.off_grid_flag, "steps_per_hour" => s.settings.time_steps_per_hour,
+        "climate_obj" => s.settings.include_climate_in_objective, "health_obj" => s.settings.include_health_in_objective,
+        "loads_kw" => collect(Float64, s.electric_load.loads_kw),
+        "critical_kwh" => sum(s.electric_load.critical_loads_kw) / s.settings.time_steps_per_hour,
+        "month_steps" => [[first(m), last(m)] for m in p.months .|> (i -> s.electric_tariff.time_steps_monthly[i])],
+        "wholesale_rate" => avg(get(get(d, "ElectricTariff", Dict()), "wholesale_rate", 0.0)),
+        "nem_limit_kw" => u.net_metering_limit_kw, "outage_steps" => outage,
+        "financial" => fields(s.financial, FIN_FIELDS), "pvs" => pvs,
+        "battery" => (haskey(d, "ElectricStorage") && batt !== nothing) ? fields(batt, BATT_FIELDS) : nothing,
+        "gen_allowed" => haskey(d, "Generator") && s.generator.max_kw > 0,
+        "wind_allowed" => haskey(d, "Wind") && s.wind.max_kw > 0,
+        "other_techs" => any(k -> haskey(d, k), OTHER_TECHS))
+end
+
+function full(req::Dict)
+    d = plain(req["scenario"])
+    given = deepcopy(d)  # REopt changes the dict it is handed
+    synthetic = false
+    if haskey(d, "PV") && !HAS_PV_KEY
+        for pv in (d["PV"] isa AbstractVector ? d["PV"] : [d["PV"]])
+            if isempty(get(pv, "production_factor_series", []))
+                pv["production_factor_series"] = synthetic_pv_profile(Float64(d["Site"]["latitude"]))
+                synthetic = true
+            end
+        end
+    end
+    mk() = Model(optimizer_with_attributes(HiGHS.Optimizer, "time_limit" => Float64(get(req, "time_limit", 300)),
+        "mip_rel_gap" => Float64(get(req, "mip_gap", 0.01)), "output_flag" => false, "log_to_console" => false))
+    t0 = time()
+    p = redirect_stdout(() -> REopt.REoptInputs(d), devnull)
+    p isa AbstractDict && return Dict("status" => "error", "error" => string(get(p, "Messages", p)))
+    res = redirect_stdout(devnull) do
+        get(req, "optimize", true) ? run_reopt([mk(), mk()], p) : run_reopt(mk(), REopt.BAUInputs(p))
+    end
+    status = lowercase(string(get(res, "status", "error")))
+    status == "optimal" || return Dict("status" => status, "error" => string(get(res, "Messages", "")))
+    sfx = get(req, "optimize", true) ? "_bau" : ""
+    tariff(k) = something(num(getpath(res, "ElectricTariff", k * sfx)), 0.0)
+    r = resolved_inputs(given, p)
+    r["energy_rates"] = getpath(res, "ElectricTariff", "energy_rate_average_series")
+    r["demand_cost_bau"] = tariff("year_one_demand_cost_before_tax") + tariff("year_one_coincident_peak_cost_before_tax")
+    r["bill_bau"] = tariff("year_one_bill_before_tax")
+    r["lcc_bau"] = num(getpath(res, "Financial", "lcc" * sfx))
+    r["synthetic_pv"] = synthetic
+    out = Dict{String,Any}("status" => "ok", "resolved" => r, "solve_s" => time() - t0)
+    if get(req, "optimize", true)
+        pv = get(res, "PV", Dict())
+        kw = pv isa AbstractVector ? sum(num(x["size_kw"]) for x in pv; init=0.0) : num(getpath(pv, "size_kw"))
+        out["results"] = Dict("pv_kw" => something(kw, 0.0),
+            "batt_kw" => something(num(getpath(res, "ElectricStorage", "size_kw")), 0.0),
+            "batt_kwh" => something(num(getpath(res, "ElectricStorage", "size_kwh")), 0.0),
+            "lcc" => num(getpath(res, "Financial", "lcc")), "capex" => num(getpath(res, "Financial", "initial_capital_costs")))
+    end
+    return out
+end
+
 function main()
     ver, rev = reopt_info()
     println(OUT, JSON.json(Dict("status" => "ready", "reopt_version" => ver, "reopt_rev" => rev)))
@@ -160,8 +250,10 @@ function main()
                 Dict("status" => "ready", "reopt_version" => ver, "reopt_rev" => rev)
             elseif get(req, "cmd", "") == "quit"
                 break
+            elseif get(req, "cmd", "") == "full"
+                full(plain(req))
             else
-                solve(req)
+                solve(plain(req))
             end
         catch e
             Dict("status" => "error", "outputs" => Dict(), "solve_s" => 0.0,

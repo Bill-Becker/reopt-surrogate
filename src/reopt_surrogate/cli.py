@@ -147,6 +147,8 @@ def main(argv=None):
     s.add_argument("--warm", type=int, default=1, help="Julia workers to pre-start at launch (kept alive between jobs)")
     s.set_defaults(f=cmd_ui)
     s = sub.add_parser("status"); s.set_defaults(f=cmd_status)
+    from .unified.cli import register
+    register(sub)
 
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO if a.verbose else logging.WARNING, format="%(message)s")
